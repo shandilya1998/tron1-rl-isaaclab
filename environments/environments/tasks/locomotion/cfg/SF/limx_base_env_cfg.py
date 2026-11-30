@@ -343,6 +343,59 @@ class ObservationsCfg:
             self.concatenate_terms = True
 
     @configclass
+    class ActuatorCfg(ObsGroup):
+        """P_2, the actuator of every joint in absolute SI units, its torque and speed ceilings and the mass, radius
+        and length of its housing. Read through obs_groups by the actuator search's agent configurations."""
+
+        actuator_effort_limit = ObsTerm(func=mdp.robot_actuator_property, params={"attr": "effort_limit"})
+        actuator_velocity_limit = ObsTerm(func=mdp.robot_actuator_property, params={"attr": "velocity_limit"})
+        actuator_mass = ObsTerm(
+            func=mdp.robot_actuator_property,
+            params={"attr": "housing_mass", "default": {"abad": 0.95, "hip": 1.469, "knee": 1.45, "ankle": 0.95}},
+        )
+        actuator_radius = ObsTerm(
+            func=mdp.robot_actuator_property,
+            params={"attr": "housing_radius", "default": {"abad": 0.0483, "hip": 0.0483, "knee": 0.0483, "ankle": 0.03}},
+        )
+        actuator_length = ObsTerm(
+            func=mdp.robot_actuator_property,
+            params={"attr": "housing_length", "default": {"abad": 0.0545, "hip": 0.0545, "knee": 0.0545, "ankle": 0.0545}},
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
+    class ActuatorRatioCfg(ActuatorCfg):
+        """ActuatorCfg with every term the natural log of its value over the reference actuator's,
+        CMAESCfg.reference_actuators, 0 at the reference. Read through obs_groups by the actuator search's agent
+        configurations. See /ws/plans/copt_improvement.md section 7.3."""
+
+        def __post_init__(self):
+            super().__post_init__()
+            for term in (self.actuator_effort_limit, self.actuator_velocity_limit, self.actuator_mass,
+                         self.actuator_radius, self.actuator_length):
+                term.params = {**term.params, "log_reference": True}
+
+    @configclass
+    class ActuatorGainCfg(ObsGroup):
+        """The servo gains of every joint as the natural log of the live gain over the baseline specification's,
+        the log of the searched gain scale, 0 where the run searches none. Read through obs_groups by the actuator,
+        gain and link length search's agent configurations. robot_joint_stiffness and robot_joint_damping read
+        default_joint_stiffness, which Isaac Lab copies once at initialisation for an explicit actuator and which
+        therefore follows no searched or randomised gain."""
+
+        actuator_stiffness = ObsTerm(
+            func=mdp.robot_actuator_property, params={"attr": "stiffness", "log_reference": True}
+        )
+        actuator_damping = ObsTerm(func=mdp.robot_actuator_property, params={"attr": "damping", "log_reference": True})
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
     class PrivilegedDynamicsCfg(ObsGroup):
         """The dynamic state, formerly predictedPrivilegedObs."""
 
@@ -432,6 +485,9 @@ class ObservationsCfg:
     critic: CriticCfg = CriticCfg()
     commands: CommandsObsCfg = CommandsObsCfg()
     morphologyObs: MorphologyCfg | None = None
+    actuatorObs: ActuatorCfg | None = None
+    actuatorRatioObs: ActuatorRatioCfg | None = None
+    actuatorGainObs: ActuatorGainCfg | None = None
     privilegedDynamicsObs: PrivilegedDynamicsCfg | None = None
     historyObs: HistoryObsCfg | None = None
     estimatorGT: EstimatorGTCfg | None = None
@@ -1413,7 +1469,7 @@ class SFCoptEnvCfg(ManagerBasedRLEnvCfg):
     """Configuration for the test environment"""
 
     # Scene settings
-    scene: SFSceneCfg = SFSceneCfg(num_envs=6400, env_spacing=env_spacing)
+    scene: SFSceneCfg = SFSceneCfg(num_envs=4096, env_spacing=env_spacing)
     # Basic settings
     observations: ObservationsCfg = ObservationsCfg()
     actions: ActionsCfg = ActionsCfg()
@@ -1449,6 +1505,9 @@ class SFCoptEnvCfg(ManagerBasedRLEnvCfg):
         # Co-optimisation observation groups, disabled in ObservationsCfg so that
         # SFEnvCfg is unaffected.
         self.observations.morphologyObs = ObservationsCfg.MorphologyCfg()
+        self.observations.actuatorObs = ObservationsCfg.ActuatorCfg()
+        self.observations.actuatorRatioObs = ObservationsCfg.ActuatorRatioCfg()
+        self.observations.actuatorGainObs = ObservationsCfg.ActuatorGainCfg()
         self.observations.privilegedDynamicsObs = ObservationsCfg.PrivilegedDynamicsCfg()
         self.observations.historyObs = ObservationsCfg.HistoryObsCfg()
         self.observations.estimatorGT = ObservationsCfg.EstimatorGTCfg()

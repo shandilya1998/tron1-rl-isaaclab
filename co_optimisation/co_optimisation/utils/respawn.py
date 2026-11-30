@@ -246,10 +246,33 @@ _ENVELOPE_SCALARS = ("saturation_effort",)
 
 # Attributes the actuator model never reads, which reach the simulation only
 # through an explicit write. compute() uses stiffness, damping, effort_limit,
-# velocity_limit, saturation_effort and the friction triple, but armature is a
-# PhysX joint property that Articulation._process_actuators_cfg pushes once at
-# construction (articulation.py:1774) and nothing pushes again.
-_SIM_WRITE_THROUGH = {"armature": "write_joint_armature_to_sim"}
+# velocity_limit, saturation_effort and the friction triple, but armature and
+# velocity_limit_sim are PhysX joint properties that
+# Articulation._process_actuators_cfg pushes once at construction
+# (articulation.py:1766-1780) and nothing pushes again. The whole group is
+# written, a row no design named holding the value its configuration set.
+_SIM_WRITE_THROUGH = {
+    "armature": "write_joint_armature_to_sim",
+    "velocity_limit_sim": "write_joint_velocity_limit_to_sim",
+}
+
+# Catalogue specifications the actuator model never reads, kept on it as per environment tensors for the
+# observations, mdp.robot_actuator_property, from the keys usd_generator.HOUSING_PARAM_KEYS adds. Created on
+# first write, so an actuator no design has written carries none and its observation reads the term's default.
+_RECORD_ONLY = ("housing_mass", "housing_radius", "housing_length")
+
+# The reference actuator's values, keyed with usd_generator.REFERENCE_PREFIX, record only like the housing and
+# read by mdp.robot_actuator_property with log_reference. See /ws/plans/copt_improvement.md section 7.3.
+_REFERENCE_PREFIX = "reference_"
+
+
+def _record_tensor(actuator, attr_name: str) -> torch.Tensor:
+    """The record attribute as a per environment tensor shaped like effort_limit, created on first use."""
+    value = getattr(actuator, attr_name, None)
+    if not isinstance(value, torch.Tensor):
+        value = torch.full_like(actuator.effort_limit, float("nan"))
+        setattr(actuator, attr_name, value)
+    return value
 
 
 def apply_actuator_params(
@@ -296,6 +319,10 @@ def apply_actuator_params(
                     touched.add(attr_name)
                 elif attr_name in _ENVELOPE_SCALARS:
                     _promote_envelope_scalar(actuator, attr_name)[env_idx, :] = value
+                    touched.add(attr_name)
+                elif attr_name in _RECORD_ONLY or attr_name.startswith(_REFERENCE_PREFIX):
+                    # The round robin reaches every environment, so no NaN of the initial fill survives the call.
+                    _record_tensor(actuator, attr_name)[env_idx, :] = value
                     touched.add(attr_name)
 
         if not touched:

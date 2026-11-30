@@ -677,7 +677,15 @@ def test_a_pick_does_not_change_the_baseline_gains_of_its_joint(family, out_dir)
             spec = gen._spec_from_parameters(_all_gains(family), {group: entry.name})
             act = gen._actuator_params(spec, _all_gains(family))[group]
             assert (act["stiffness"], act["damping"]) == BASELINE_GAINS[family][group], (group, entry.name)
-            assert {k: v for k, v in act.items() if k not in ("stiffness", "damping")} == {
+            assert act["velocity_limit_sim"] == U.VELOCITY_LIMIT_SIM_FACTOR * act["velocity_limit"]
+            # The housing values the actuator observations read, added with HOUSING_PARAM_KEYS, are the entry's own.
+            housing = {k: act[k] for k in U.HOUSING_PARAM_KEYS if k in act}
+            assert housing == U._housing_params(entry)
+            # A named gain also carries the baseline's gain as its reference, which actuatorGainObs divides by.
+            assert (act["reference_stiffness"], act["reference_damping"]) == BASELINE_GAINS[family][group]
+            skip = ("stiffness", "damping", "velocity_limit_sim", "reference_stiffness", "reference_damping",
+                    *U.HOUSING_PARAM_KEYS)
+            assert {k: v for k, v in act.items() if k not in skip} == {
                 k: float(v) for k, v in entry.sim_params().items()}
 
 
@@ -797,6 +805,54 @@ def test_the_shelf_is_the_simulation_complete_catalogue(family, out_dir):
     gen = U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir)
     assert gen.cat_names == SIM_COMPLETE[family]
     assert gen.cat_groups == U.FAMILIES[family].groups
+
+
+REFERENCES = {
+    "biped": {"abad": "TRON1-ABAD", "hip": "TRON1-HIP", "knee": "TRON1-KNEE", "ankle": "TRON1-ANKLE"},
+    "quadruped": {"abad": "A1-ABAD", "hip": "A1-HIP", "knee": "A1-KNEE"},
+}
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_reference_reads_zero_and_every_pick_carries_it(family, out_dir):
+    """CMAESCfg.reference_actuators, /ws/plans/copt_improvement.md section 7.3."""
+    plain = U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir)
+    assert not any(k.startswith(U.REFERENCE_PREFIX) for p in plain._actuator_params(plain.baseline).values() for k in p)
+    gen = U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir,
+                                    reference_actuators=REFERENCES[family])
+    for group, act in gen._actuator_params(gen.baseline).items():
+        for key in U.REFERENCE_PARAM_KEYS:
+            assert act[U.REFERENCE_PREFIX + key] == act[key], (group, key)
+    with pytest.raises(ValueError):
+        U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir,
+                                  reference_actuators={"abad": REFERENCES[family]["abad"]})
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_actuator_window_widens_both_ways_from_the_reference(family, out_dir):
+    """pick_schedule "window_from_reference", /ws/plans/copt_improvement.md section 7.4, without filters, so that
+    every entry is ranked."""
+    late = 12
+    gen = U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir, late_start=True,
+                                    late_start_it=late, reference_actuators=REFERENCES[family],
+                                    pick_schedule="window_from_reference", pick_start_count=3)
+    for group in gen.cat_groups:
+        upper, lower = gen._window_ranks(group)
+        assert REFERENCES[family][group] in upper[0]
+        start = gen._window_support(group, 0)
+        assert start == upper[:min(3, len(upper))]
+        sizes = [len(gen._window_support(group, g)) for g in range(late)]
+        assert all(b >= a for a, b in zip(sizes, sizes[1:]))
+        assert sizes[-1] == len(upper) + len(lower)
+        assert sorted(n for r in upper + lower for n in r) == sorted(gen.cat_names)
+        for g in range(late):
+            picks = gen._random_phase_picks(np.random.default_rng(g), g)
+            assert any(picks[group] in r for r in gen._window_support(group, g))
+    if family == "quadruped":
+        assert sorted(gen._window_ranks("abad")[0][0]) == ["A1-ABAD", "A1-HIP"], "the twins form one rank"
+    with pytest.raises(ValueError):
+        U.CatCMAESDesignGenerator(family=family, num_individuals=N, output_dir=out_dir,
+                                  pick_schedule="window_from_reference")
 
 
 @pytest.mark.parametrize("family", FAMILIES)
